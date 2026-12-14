@@ -1,3 +1,7 @@
+## 0.3.1 (2026-12-14) — dsh 0.3.0-rc.1 compatibility
+
+- **Skill wiring (#22/#23)**: dsh-skill-filesystem only scans project/user roots — it never walks installed bundle packages, so the packaged SKILL.md shipped but never appeared in any skill listing. The bundle patch now wires `customSkillDirs` (official dsh-sdk-app idiom, same fix as dsh-TradingAgents #65), resolved by package name (the patch JS sandbox `baseUrl` points at the profile, not the package). Live-verified on @deepseek-ai/dsh 0.3.0-rc.1 with a seven-surface matrix: version gate (zero warnings), composition, tool registration (`vibe_research` + `vibe_scan`), deterministic `vibe_scan` E2E (real Tencent board, 0s, zero LLM), `vibe_research` LLM-loop E2E (cited computed fields, honest-gaps section intact), CLI, boot.
+
 # Changelog
 
 ## 0.3.0 (2026-11-19) — first real release: workbench complete
