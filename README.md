@@ -75,6 +75,13 @@ user-facing labels (and the interpreter's language) to Chinese.
   ride as a conspicuously-marked research note — prior LLM interpretation,
   never data); `vibe scan --watchlist <json>` screens a watchlist pool
   (dsh-TradingAgents' `data/watchlist.json` shape) deterministically
+- **Factor workshop**: `vibe factor --expr "ts_delta(close,5)/ts_mean(volume,20)"
+  --symbols …` — a safe expression DSL (ast whitelist, no eval) over OHLCV →
+  per-date cross-sectional z-scores → Spearman rank IC vs forward returns,
+  walk-forward **train/test reported side by side**. First live run was a
+  textbook: in-sample IC +0.085 (t 2.42), out-of-sample −0.007 — the OOS line
+  catching exactly what it exists to catch. `--watchlist` screens the family
+  pool file; cross-market pools mix calendars (noted on output)
 - Typed DSH host tools (`vibe_research`, `vibe_scan`) + skill
 - Zero-dependency inline SVG chart cards (offline-safe, no CDN) with the
   data-source metadata line riding on every card
