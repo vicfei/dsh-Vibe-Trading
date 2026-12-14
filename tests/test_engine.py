@@ -205,5 +205,19 @@ except ValueError as e:
     check("all-channels-down raises aggregate", "all kline channels failed" in str(e))
 md._get = _orig_get
 
+
+# ── committee bridge + watchlist (P1): pure pieces, hermetic ────────────────
+import json as _j2, tempfile as _tf, os as _os
+_wl = {"us": ["NVDA", "BRK.B"], "cn": ["600519", "000001", "430047", "sh601318"]}
+_p = _tf.mktemp(suffix=".json"); open(_p, "w").write(_j2.dumps(_wl))
+syms, skipped = vr.watchlist_symbols(_p)
+check("watchlist mapping (us prefix, dotted ticker, sh/sz by first digit)",
+      syms == ["usNVDA", "usBRK.B", "sh600519", "sz000001", "sh601318"])
+check("watchlist bj refused honestly", skipped == ["430047 (bj not supported yet)"])
+_os.environ["TRADINGAGENTS_BIN"] = "/bin/echo"
+_cmd = vr.committee_cmd("/tmp/t.json", "sh600519", "all")
+check("committee builder passes trail as --data with --save",
+      _cmd == ["/bin/echo", "--ticker", "sh600519", "--data", "/tmp/t.json", "--save", "--guests", "all"])
+
 print("result:", "GREEN" if not FAILS else "RED (%d)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

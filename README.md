@@ -70,6 +70,11 @@ user-facing labels (and the interpreter's language) to Chinese.
 - **Versioned research artifacts**: append-only named trails with revision
   diff (`artifacts list|show|diff|export`) — research that outlives the chat,
   in open files you own
+- **One-key family bridge**: `vibe committee <trail> --ticker sh600519` sends a
+  saved trail to the dsh-TradingAgents committee as its evidence card (findings
+  ride as a conspicuously-marked research note — prior LLM interpretation,
+  never data); `vibe scan --watchlist <json>` screens a watchlist pool
+  (dsh-TradingAgents' `data/watchlist.json` shape) deterministically
 - Typed DSH host tools (`vibe_research`, `vibe_scan`) + skill
 - Zero-dependency inline SVG chart cards (offline-safe, no CDN) with the
   data-source metadata line riding on every card

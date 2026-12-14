@@ -155,6 +155,68 @@ def run_research(question, symbols_csv):
 BOARDS = {"momentum": "ret20", "volatility": "vol30", "volume": "vol_z20"}
 
 
+def watchlist_symbols(path):
+    """Read a watchlist JSON {"us": [...], "cn": [...]} and map to vibe symbols.
+    Bare CN codes normalize by exchange prefix (6/9/68→sh, 0/3→sz, 4/8→bj);
+    bj is refused honestly (no BSE channel yet). US tickers gain the us prefix."""
+    wl = json.load(open(os.path.expanduser(path)))
+    out, skipped = [], []
+    for key in ("us", "cn"):
+        for t in wl.get(key, []):
+            t = str(t).strip()
+            if not t:
+                continue
+            if t.lower()[:2] in ("sh", "sz", "us") and t[2:].isdigit():
+                out.append(t.lower())
+            elif t.isdigit() and len(t) == 6:
+                if t[0] in ("6", "9"):
+                    out.append("sh" + t)
+                elif t[0] in ("0", "3"):
+                    out.append("sz" + t)
+                else:
+                    skipped.append(f"{t} (bj not supported yet)")
+            elif key == "us" and all(c.isalpha() or c == "." for c in t) and any(c.isalpha() for c in t):
+                out.append("us" + t.upper())
+            else:
+                skipped.append(t)
+    return out, skipped
+
+
+def committee_cmd(trail_path, ticker, guests=None, bin_path=None):
+    """Pure builder: the dsh-TradingAgents invocation that consumes a trail.
+    from_trail.py on that side auto-detects trail JSON as --data (schema
+    research-trail/1); findings ride as a conspicuously-marked research note."""
+    import shutil
+    bin_path = bin_path or os.environ.get("TRADINGAGENTS_BIN") or shutil.which("tradingagents")
+    if not bin_path:
+        sys.exit("dsh-TradingAgents not found on PATH — npm i -g dsh-tradingagents, "
+                 "or point TRADINGAGENTS_BIN at its bin")
+    cmd = [bin_path, "--ticker", ticker, "--data", trail_path, "--save"]
+    if guests:
+        cmd += ["--guests", guests]
+    return cmd
+
+
+def run_committee(trail_ref, ticker, guests=None):
+    """Resolve a trail (path or artifact name → latest revision), then hand it
+    to the committee. Exit code rides the committee's."""
+    path = trail_ref
+    if not os.path.exists(path):
+        import artifacts
+        try:
+            _, trail = artifacts.load(trail_ref, None)
+        except Exception:
+            sys.exit(f"trail not found: {trail_ref!r} — give a trail JSON path or an artifact name")
+        import tempfile
+        path = os.path.join(tempfile.mkdtemp(prefix="vibe-bridge-"), "trail.json")
+        json.dump({k: v for k, v in trail.items() if not k.startswith("_")},
+                  open(path, "w"), ensure_ascii=False, default=str)
+        print(f"# resolved artifact {trail_ref!r} → {path}", file=sys.stderr)
+    cmd = committee_cmd(path, ticker, guests)
+    print("# " + " ".join(cmd), file=sys.stderr)
+    sys.exit(subprocess.call(cmd))
+
+
 def run_scan(symbols_csv, board):
     """Deterministic cross-sectional scan — zero LLM calls."""
     t0 = time.time()
@@ -328,7 +390,7 @@ def run_chat(symbols_csv, name):
 def main():
     global LANG
     argv = sys.argv[1:]
-    if argv[:1] not in (["run"], ["artifacts"], ["scan"], ["chat"]) and argv:
+    if argv[:1] not in (["run"], ["artifacts"], ["scan"], ["chat"], ["committee"]) and argv:
         argv = ["run"] + argv
     ap = argparse.ArgumentParser(prog="dsh-vibe-trading")
     sub = ap.add_subparsers(dest="cmd")
@@ -345,9 +407,18 @@ def main():
     chat.add_argument("--lang", choices=("en", "zh"), default="en")
     scan = sub.add_parser("scan", help="deterministic cross-sectional board (no LLM calls)")
     scan.add_argument("--symbols", required=True)
+    scan.add_argument("--watchlist", metavar="JSON",
+                      help="read symbols from a watchlist JSON {\"us\":[],\"cn\":[]} "
+                           "(e.g. dsh-TradingAgents' data/watchlist.json); unions with --symbols "
+                           "(pass --symbols x to satisfy the parser)")
     scan.add_argument("--board", required=True, choices=sorted(list(BOARDS) + ["correlation"]))
     scan.add_argument("--name", help="save as a named versioned artifact")
     scan.add_argument("--lang", choices=("en", "zh"), default="en")
+    com = sub.add_parser("committee",
+                          help="one-key family bridge: send a trail to the dsh-TradingAgents committee as its evidence card")
+    com.add_argument("trail", help="trail JSON path, or an artifact name (latest revision)")
+    com.add_argument("--ticker", required=True, help="committee ticker, e.g. sh600519 or NVDA")
+    com.add_argument("--guests", help="guest personas, passed through to the committee")
     art = sub.add_parser("artifacts", help="versioned research artifacts (append-only)")
     asub = art.add_subparsers(dest="action", required=True)
     asub.add_parser("list")
@@ -371,12 +442,22 @@ def main():
 
     if args.cmd == "scan":
         LANG = args.lang
+        if args.watchlist:
+            wl_syms, skipped = watchlist_symbols(args.watchlist)
+            if skipped:
+                print("# watchlist skipped: " + ", ".join(skipped), file=sys.stderr)
+            extra = [s2 for s2 in wl_syms if s2 not in args.symbols.split(",")]
+            args.symbols = ",".join([s2 for s2 in args.symbols.split(",") if s2 and s2 != "x"] + extra) or ",".join(wl_syms)
         trail = run_scan(args.symbols, args.board)
         render_brief(trail)
         if args.name:
             import artifacts
             rev, base = artifacts.save(args.name, trail)
             print(t("saved", base=base) + f" (artifact {artifacts.slugify(args.name)} r{rev})", file=sys.stderr)
+        return
+
+    if args.cmd == "committee":
+        run_committee(args.trail, args.ticker, args.guests)
         return
 
     if args.cmd == "artifacts":
