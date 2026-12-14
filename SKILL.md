@@ -20,7 +20,7 @@ dsh-vibe-trading chat --symbols sh600519,sh000001 --name my-session             
 dsh-vibe-trading artifacts list / show <name> / diff <name> 1 2 / export <name> # versioned trails
 ```
 
-Symbols: A-share `sh`/`sz`+code, index `sh000001`; US history is degraded
+Symbols: A-share `sh`/`sz`+code, index `sh000001`; US `usNVDA` (tencent → sina → eastmoney ladder)
 upstream and refused honestly. Data rides with source metadata (tencent-ifzq,
 qfq, date range, coverage gaps). Host tools `vibe_research` / `vibe_scan` are
 registered for agent presets.

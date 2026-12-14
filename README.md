@@ -55,9 +55,10 @@ user-facing labels (and the interpreter's language) to Chinese.
 ## What's in the box
 
 - A-share / index K-lines via the CN-reachable Tencent ladder (no keys);
-  US history is currently **degraded upstream** (the endpoint returns boundary
-  bars only) — the engine refuses degenerate series honestly instead of
-  computing on them
+  US tickers run a three-channel ladder — **tencent → sina → eastmoney**
+  (the family's 2026-11-24 outage-rebuild recipes) — whichever channel serves
+  rides in the source metadata, and channels that failed ride as
+  `channel_failures`, never silently
 - Stats: ret20/60, SMA60 posture, 30d vol, drawdown from 120d peak, volume
   z-score, MACD histogram, Wilder RSI14 — every field is a number or an
   explicit `unavailable (reason)`, never a fake 0

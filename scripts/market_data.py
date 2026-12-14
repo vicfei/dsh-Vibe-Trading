@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic market layer: Tencent-ladder K-lines (A-shares/US/index),
+"""Deterministic market layer: K-line channel ladder (A-shares/US/index),
 indicators and the mini backtest in pure stdlib.
+
+US ladder (P0, 2026-12-14 — the recipes are the family's 2026-11-24
+outage-rebuild set, cross-verified there against eastmoney qfq closes):
+tencent-ifzq → sina (#4: CN-native, no key, full history in one shot)
+→ eastmoney push2his (#5: full OHLCV, direct). Whichever channel serves,
+its name rides in the source metadata; channels that failed ride as
+channel_failures — never silently.
 
 Honesty contract (V1.2/V1.3/V1.4):
 - every computed field is a number/bool OR {"unavailable": reason} — never a
@@ -15,6 +22,7 @@ import json, math, urllib.request
 
 MIN_TRADES_FOR_WIN_RATE = 10
 GAP_DAYS = 10  # calendar-day jump above which a coverage gap is reported
+REQUESTED_BARS = 320
 
 
 def avail(value, requirement):
@@ -36,29 +44,99 @@ def coverage_gaps(rows, threshold=GAP_DAYS):
     return gaps
 
 
-def kline(symbol):
-    """symbol: sh600519 / sz000001 / sh000001(index) / usNVDA
-    → (rows, meta): rows = [(date, open, close, high, low, volume)], meta rides with the data."""
-    url = (f"https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get?param={symbol},day,,,320,qfq"
+def _get(url, referer=None, timeout=15):
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if referer:
+        headers["Referer"] = referer
+    return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout).read()
+
+
+def _kline_tencent(symbol):
+    """channel #1 for everything: tencent ifzq qfq daily bars."""
+    url = (f"https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get?param={symbol},day,,,{REQUESTED_BARS},qfq"
            if symbol.startswith("us") else
-           f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,320,qfq")
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    d = json.loads(urllib.request.urlopen(req, timeout=10).read())
+           f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,{REQUESTED_BARS},qfq")
+    d = json.loads(_get(url))
     node = d["data"][symbol]
     days = node.get("qfqday") or node.get("day")
     rows = [(r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])) for r in days]
     if symbol.startswith("us") and len(rows) < 30:
-        # known upstream limitation: the tencent US endpoint currently returns
-        # only boundary bars for some tickers — fail honestly instead of
-        # computing on a degenerate series
         raise ValueError(f"tencent US endpoint returned {len(rows)} bars for {symbol} "
-                         "(boundary-only response; US history is degraded — tracked for a fallback source)")
-    meta = {"source": "tencent-ifzq", "adjustment": "qfq (forward-adjusted)",
-            "symbol": symbol, "bars": len(rows), "requested_bars": 320,
-            "date_range": [rows[0][0], rows[-1][0]],
-            "fetched_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-            "coverage_gaps": coverage_gaps(rows)}
-    return rows, meta
+                         "(boundary-only response; US history is degraded here)")
+    return rows, {"source": "tencent-ifzq", "adjustment": "qfq (forward-adjusted)"}
+
+
+def _kline_sina_us(symbol):
+    """US channel #2 (family recipe #4): sina US daily K — CN-native, no key,
+    full history one-shot; rows carry o/h/l/c/v. Recent bars are
+    split-adjusted; only a corporate action inside the measured window could
+    skew raw vs qfq (stated, not hidden)."""
+    ticker = symbol[2:]
+    rows_raw = json.loads(_get(
+        f"https://stock.finance.sina.com.cn/usstock/api/json_v2.php/US_MinKService.getDailyK?symbol={ticker}",
+        referer="https://finance.sina.com.cn/", timeout=30))
+    if not isinstance(rows_raw, list) or not rows_raw:
+        raise ValueError(f"sina returned no US kline rows for {ticker}")
+    rows = [(r["d"], float(r["o"]), float(r["c"]), float(r["h"]), float(r["l"]), float(r["v"]))
+            for r in rows_raw][-REQUESTED_BARS:]
+    if len(rows) < 30:
+        raise ValueError(f"sina returned only {len(rows)} bars for {ticker}")
+    return rows, {"source": "sina-usdailyk", "adjustment": "split-adjusted (raw; qfq not offered)"}
+
+
+def _kline_eastmoney_us(symbol):
+    """US channel #3 (family recipe #5): push2his daily klines, qfq. The
+    exchange prefix is not derivable from the ticker, so probe 105 (NASDAQ)
+    → 106 (NYSE) → 107 (AMEX/ARCA); first prefix with real rows wins."""
+    ticker = symbol[2:]
+    beg = (dt.date.today() - dt.timedelta(days=460)).isoformat()
+    end = dt.date.today().isoformat()
+    for prefix in (105, 106, 107):
+        url = (f"https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={prefix}.{ticker}"
+               f"&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&beg={beg}&end={end}")
+        try:
+            d = json.loads(_get(url))
+            klines = (d.get("data") or {}).get("klines") or []
+        except Exception:
+            klines = []
+        if not klines:
+            continue
+        # fields2: date,open,close,high,low,volume
+        rows = []
+        for k in klines:
+            p = k.split(",")
+            rows.append((p[0][:10], float(p[1]), float(p[2]), float(p[3]), float(p[4]), float(p[5])))
+        return rows[-REQUESTED_BARS:], {"source": f"eastmoney-push2his({prefix})", "adjustment": "qfq (forward-adjusted)"}
+    raise ValueError(f"eastmoney push2his returned no US rows for {ticker} on any exchange prefix")
+
+
+def kline(symbol):
+    """symbol: sh600519 / sz000001 / sh000001(index) / usNVDA
+    → (rows, meta): rows = [(date, open, close, high, low, volume)], meta rides with the data.
+
+    US runs the channel ladder tencent → sina → eastmoney (CN stays
+    tencent-only); whichever channel serves becomes the source metadata, and
+    the channels that failed ride as channel_failures — never silently."""
+    if symbol.startswith("us"):
+        ladder = (_kline_tencent, _kline_sina_us, _kline_eastmoney_us)
+    else:
+        ladder = (_kline_tencent,)
+    failures = []
+    for fetch in ladder:
+        try:
+            rows, chan_meta = fetch(symbol)
+        except Exception as exc:
+            failures.append({"channel": fetch.__name__, "reason": f"{type(exc).__name__}: {str(exc)[:120]}"})
+            continue
+        meta = {**chan_meta, "symbol": symbol, "bars": len(rows), "requested_bars": REQUESTED_BARS,
+                "date_range": [rows[0][0][:10], rows[-1][0][:10]],
+                "fetched_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                "coverage_gaps": coverage_gaps(rows)}
+        if failures:
+            meta["channel_failures"] = failures
+        return rows, meta
+    raise ValueError(f"all kline channels failed for {symbol}: "
+                     + "; ".join(f"{f['channel']}: {f['reason']}" for f in failures))
 
 
 def closes(rows):
