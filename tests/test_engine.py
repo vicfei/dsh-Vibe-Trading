@@ -159,5 +159,51 @@ rstats = {"aaa": {"ret20": 0.02}, "zzz": {"ret20": 0.09}, "bad": {"ret20": {"una
 check("rank desc with unavailable last", md.rank_syms(rstats, "ret20") == ["zzz", "aaa", "ccc", "bad"])
 check("rank all-unavailable deterministic", md.rank_syms({"b": {"ret20": {"unavailable": "1"}}, "a": {"ret20": {"unavailable": "2"}}}, "ret20") == ["a", "b"])
 
+
+# ── US channel ladder (P0): mapping, prefix probing, honest failure ─────────
+import json as _json
+
+def _fake_get(payload_by_url):
+    def fake(url, referer=None, timeout=15):
+        for frag, payload in payload_by_url.items():
+            if frag in url:
+                if isinstance(payload, Exception):
+                    raise payload
+                return payload
+        raise AssertionError("unexpected url " + url)
+    return fake
+
+_sina_rows = [{"d": f"2026-11-{i:02d}", "o": 10 + i, "h": 11 + i, "l": 9 + i, "c": 10.5 + i, "v": 1000 + i} for i in range(1, 31)]
+_orig_get = md._get
+md._get = _fake_get({"US_MinKService": _json.dumps(_sina_rows).encode()})
+rows, m = md._kline_sina_us("usTEST")
+check("sina row mapping (date,o,c,h,l,v)", rows[0] == ("2026-11-01", 11, 11.5, 12, 10, 1001))
+check("sina meta names source", m["source"] == "sina-usdailyk")
+
+_em_empty = _json.dumps({"data": {"klines": []}}).encode()
+_em_hit = _json.dumps({"data": {"klines": [f"2026-11-{i:02d},10,10.5,11,9.5,100" for i in range(1, 31)]}}).encode()
+md._get = _fake_get({"secid=105.": _em_empty, "secid=106.": _em_hit})
+rows, m = md._kline_eastmoney_us("usTEST")
+check("eastmoney probes prefixes 105→106", m["source"] == "eastmoney-push2his(106)" and rows[0][2] == 10.5)
+
+# ladder: tencent boundary-garbage (2 rows) → sina refuses <30 → eastmoney 105 empty, 106 serves
+md._get = _fake_get({
+    "usfqkline": _json.dumps({"data": {"usTEST": {"qfqday": [["2026-12-10", "1", "1", "1", "1", "1"], ["2026-12-11", "1", "1", "1", "1", "1"]]}}}).encode(),
+    "US_MinKService": _json.dumps([{"d": f"2026-11-{i:02d}", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1} for i in range(1, 6)]).encode(),
+    "secid=105.": _em_empty, "secid=106.": _em_hit})
+rows, m = md.kline("usTEST")
+check("ladder falls through tencent→sina→eastmoney", m["source"] == "eastmoney-push2his(106)")
+check("channel_failures records both earlier misses",
+      [f["channel"] for f in m["channel_failures"]] == ["_kline_tencent", "_kline_sina_us"])
+
+# all channels down → aggregate honest error
+md._get = _fake_get({"x": Exception("net down")})
+try:
+    md.kline("usTEST")
+    check("all-channels-down raises aggregate", False)
+except ValueError as e:
+    check("all-channels-down raises aggregate", "all kline channels failed" in str(e))
+md._get = _orig_get
+
 print("result:", "GREEN" if not FAILS else "RED (%d)" % len(FAILS))
 sys.exit(1 if FAILS else 0)
