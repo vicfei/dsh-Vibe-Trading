@@ -1,7 +1,21 @@
 # dsh-vibe-trading bundle layer: inserts the plugin into the profile's layer stack.
-# The skill (skills/dsh-vibe-trading/SKILL.md) is discovered by dsh-skill-filesystem;
-# the CLI stays on PATH via the npm bin. The engine itself is stdlib-only Python
+# The CLI stays on PATH via the npm bin. The engine itself is stdlib-only Python
 # (scripts/vibe_research.py + scripts/market_data.py) — nothing to bundle beyond discovery.
 - insert:
     - id: dsh-vibe-trading
       name: 'dsh-vibe-trading'
+# Expose the packaged skill to the host's filesystem provider.
+# dsh-skill-filesystem only scans project/user roots (.dsh/skills, ~/.dsh/skills)
+# — it does NOT walk installed bundle packages, so without this overlay the
+# SKILL.md ships but is never listed (verified live on @deepseek-ai/dsh
+# 0.3.0-rc.1: session catalog without it, present after). Same wiring as the
+# official dsh-sdk-app patch and dsh-tradingagents #65.
+# Note: the patch JS sandbox baseUrl points at the PROFILE directory, not this
+# package — resolve by package name, not './package.json'.
+# customSkillDirs is last-writer-wins across overlays; on web/sdk profiles
+# dsh-sdk-app's own overlay wins — primary surfaces (tui/headless) mount
+# skill-filesystem without it.
+- id: skill-filesystem
+  config:
+    customSkillDirs:
+      - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('dsh-vibe-trading/package.json')), 'skills')
