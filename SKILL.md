@@ -21,6 +21,7 @@ dsh-vibe-trading artifacts list / show <name> / diff <name> 1 2 / export <name> 
 ```
 
 Symbols: A-share `sh`/`sz`+code, index `sh000001`; US `usNVDA` (tencent → sina → eastmoney ladder)
+Family bridge: `committee <trail|name> --ticker X` hands a trail to dsh-TradingAgents as its evidence card; `scan --watchlist <json>` screens a pool file
 upstream and refused honestly. Data rides with source metadata (tencent-ifzq,
 qfq, date range, coverage gaps). Host tools `vibe_research` / `vibe_scan` are
 registered for agent presets.
