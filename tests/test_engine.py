@@ -219,5 +219,59 @@ _cmd = vr.committee_cmd("/tmp/t.json", "sh600519", "all")
 check("committee builder passes trail as --data with --save",
       _cmd == ["/bin/echo", "--ticker", "sh600519", "--data", "/tmp/t.json", "--save", "--guests", "all"])
 
+
+# ── factor DSL (V4): safety, math, walk-forward, honest-unavailable ─────────
+import factor as F
+
+_bad_ok = []
+for _bad in ["__import__('os')", "close.__class__", "open('x')", "close[0]",
+             "lambda x: x", "unknown_field + 1", "ts_mean(close)", "close if close else 1"]:
+    try:
+        F.parse(_bad); _bad_ok.append(_bad)
+    except (ValueError, SyntaxError):
+        pass
+check("factor DSL rejects unsafe/unknown (8 exprs)", not _bad_ok)
+
+_xs = [1.0, 2.0, 3.0, 4.0, 5.0]
+check("ts_mean window", F.ts_mean(_xs, 3) == [None, None, 2.0, 3.0, 4.0])
+check("ts_delta window", F.ts_delta(_xs, 2) == [None, None, 2.0, 2.0, 2.0])
+check("ts_rank top", F.ts_rank(_xs, 3)[-1] == 1.0)
+check("None propagates through warmup", F.ts_mean([1.0, None, 3.0, 4.0, 5.0], 2)[1] is None)
+_ev = F.parse("(close - ts_mean(close, 3)) / ts_mean(close, 3)")
+_out = _ev({"close": [10.0, 11.0, 12.0, 13.0, 14.0]})
+check("expression end-to-end math", _out[:2] == [None, None] and abs(_out[4] - (14 - 13) / 13) < 1e-12)
+check("rank ties average", F._ranks([1.0, 1.0, 2.0]) == [1.5, 1.5, 3.0])
+check("pearson inverse", abs(F.pearson([1, 2, 3], [3, 2, 1]) + 1.0) < 1e-12)
+
+# pipeline: mocked klines → unavailable verdict under MIN_SYMBOLS, split order above it
+def _mk_kline(seed):
+    def fake(sym):
+        s0 = seed + sum(ord(c) for c in sym)  # vary per symbol — a cross-section of identical paths is degenerate
+        rows, d = [], dt.date(2026, 1, 1)
+        p = 100.0 + s0
+        for i in range(80):
+            p *= 1 + 0.01 * math.sin((i + s0 * 7) / 5.0)
+            rows.append((d.isoformat(), p, p, p * 1.01, p * 0.99, 1000 + (i % 5) * 10))
+            d += dt.timedelta(days=1)
+        meta = {"source": "synthetic-test", "adjustment": "n/a", "symbol": sym, "bars": len(rows),
+                "requested_bars": 320, "date_range": [rows[0][0], rows[-1][0]],
+                "fetched_at": "2026-12-14T00:00:00+00:00", "coverage_gaps": []}
+        return rows, meta
+    return fake
+
+_orig_kline = md.kline
+md.kline = _mk_kline(1)
+_r = F.run_factor("ts_delta(close,5)/ts_mean(volume,20)", ["a", "b"], 5)
+check("factor under MIN_SYMBOLS → honest unavailable", "verdict" in _r and "unavailable" in _r["verdict"])
+md.kline = _mk_kline(2)
+_r = F.run_factor("ts_delta(close,5)/ts_mean(volume,20)",
+                  ["a", "b", "c", "d", "e", "f", "g"], 5)
+check("factor run splits train<test by date",
+      _r["in_sample"]["window"][1] < _r["out_of_sample"]["window"][0]
+      and _r["in_sample"]["n_dates"] + _r["out_of_sample"]["n_dates"] == _r["cross_sections"])
+check("factor run carries per-symbol source metadata",
+      all("source" in v for v in _r["sources"].values()))
+md.kline = _orig_kline
+
 print("result:", "GREEN" if not FAILS else "RED (%d)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

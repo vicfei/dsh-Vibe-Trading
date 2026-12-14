@@ -76,11 +76,19 @@ self-exposure. Real data 6s per run (茅台 vs 上证), trail HTML+JSON on disk.
 - [x] typed DSH host tools (vibe_research / vibe_scan, host-shape verified); full Web-canvas rendering moves to V5
 
 ### V4 · Factor workshop (0.4.x)
-- [ ] factor DSL: expression → deterministic compute; quick IC backtest with
-      walk-forward (OOS discipline inherited from V1.4)
-- [ ] family interop: one-key send a trail to dsh-TradingAgents as the
-      committee's evidence pack (IC-MEMO feeding); dsh-ai-hedge-fund persona
-      valuation consumes the same trail
+- [x] factor DSL: expression → deterministic compute; quick IC backtest with
+      walk-forward (OOS discipline inherited from V1.4) — ast-whitelist
+      evaluator (no eval), ts_* rolling ops, per-date cross-sectional z-score,
+      Spearman rank IC, 70/30 train/test reported side by side, never blended;
+      <5-symbol cross-sections skipped and counted, <20 dates → honest
+      unavailable. Live first run (2026-12-14, CN pool): in-sample IC +0.085
+      (t 2.42) vs out-of-sample −0.007 — the OOS line catching exactly what
+      it exists to catch.
+- [x] family interop (TradingAgents half): `vibe committee <trail> --ticker`
+      hands a trail to the committee as its evidence card (from_trail.py
+      auto-detection); `scan/factor --watchlist` screens the family pool file
+- [ ] family interop (ai-hedge-fund half): persona valuation consumes the
+      same trail
 
 ### V5 · Ecosystem (0.5.x)
 - [ ] RESEARCH-TRAIL spec (IC-MEMO's sister file): format versioned, stdlib

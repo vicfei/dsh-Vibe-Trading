@@ -390,7 +390,7 @@ def run_chat(symbols_csv, name):
 def main():
     global LANG
     argv = sys.argv[1:]
-    if argv[:1] not in (["run"], ["artifacts"], ["scan"], ["chat"], ["committee"]) and argv:
+    if argv[:1] not in (["run"], ["artifacts"], ["scan"], ["chat"], ["committee"], ["factor"]) and argv:
         argv = ["run"] + argv
     ap = argparse.ArgumentParser(prog="dsh-vibe-trading")
     sub = ap.add_subparsers(dest="cmd")
@@ -414,6 +414,14 @@ def main():
     scan.add_argument("--board", required=True, choices=sorted(list(BOARDS) + ["correlation"]))
     scan.add_argument("--name", help="save as a named versioned artifact")
     scan.add_argument("--lang", choices=("en", "zh"), default="en")
+    fac = sub.add_parser("factor",
+                          help="factor workshop: expression → deterministic factor + IC walk-forward (zero LLM calls)")
+    fac.add_argument("--expr", required=True, help="e.g. ts_delta(close,5)/ts_mean(volume,20)")
+    fac.add_argument("--symbols", required=True, help="≥5 symbols for a real cross-section (or --watchlist + a placeholder)")
+    fac.add_argument("--horizon", type=int, default=5, help="forward-return horizon in sessions (default 5)")
+    fac.add_argument("--watchlist", metavar="JSON", help="pool file {\"us\":[],\"cn\":[]} — unions with --symbols")
+    fac.add_argument("--name", help="save as a named versioned artifact")
+    fac.add_argument("--json", action="store_true", help="full result as JSON")
     com = sub.add_parser("committee",
                           help="one-key family bridge: send a trail to the dsh-TradingAgents committee as its evidence card")
     com.add_argument("trail", help="trail JSON path, or an artifact name (latest revision)")
@@ -454,6 +462,26 @@ def main():
             import artifacts
             rev, base = artifacts.save(args.name, trail)
             print(t("saved", base=base) + f" (artifact {artifacts.slugify(args.name)} r{rev})", file=sys.stderr)
+        return
+
+    if args.cmd == "factor":
+        if args.watchlist:
+            wl_syms, skipped = watchlist_symbols(args.watchlist)
+            if skipped:
+                print("# watchlist skipped: " + ", ".join(skipped), file=sys.stderr)
+            extra = [s2 for s2 in wl_syms if s2 not in args.symbols.split(",")]
+            args.symbols = ",".join([s2 for s2 in args.symbols.split(",") if s2 and s2 != "x"] + extra)
+        import factor as F
+        symbols = [s2.strip() for s2 in args.symbols.split(",") if s2.strip()]
+        result = F.run_factor(args.expr, symbols, args.horizon)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
+        else:
+            F.render(result)
+        if args.name:
+            import artifacts
+            rev, base = artifacts.save(args.name, result)
+            print(f"saved factor run (artifact {artifacts.slugify(args.name)} r{rev})", file=sys.stderr)
         return
 
     if args.cmd == "committee":
