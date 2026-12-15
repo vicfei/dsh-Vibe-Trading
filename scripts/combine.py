@@ -276,12 +276,13 @@ def _positions(comp, timeline, top_n, bottom_n, rebalance):
 
 
 def render(result):
+    if "verdict" in result:
+        print(f"# combine: {len(result['exprs'])} expressions")
+        print(f"verdict: UNAVAILABLE — {result['verdict']['unavailable']}")
+        return
     print(f"# combine: {len(result['exprs'])} factors · method {result['method']} · "
           f"horizon {result['horizon']}d · {result['forward_return_sampling']} sampling"
           + (" · within-group z" if result.get("group_z") else ""))
-    if "verdict" in result:
-        print(f"verdict: UNAVAILABLE — {result['verdict']['unavailable']}")
-        return
     for e, st in result["factor_ic"].items():
         if "unavailable" in st:
             print(f"  factor {e[:48]:<48} unavailable")

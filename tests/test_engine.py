@@ -369,6 +369,12 @@ check("combine renders a composite with 70/30 split + quantile block",
       and _res["cross_sections"] >= F.MIN_DATES)
 _res2 = C.run_combine(["close/ts_mean(close,3)"], ["a", "b", "c"], 5)
 check("combine refuses a single expression honestly", "verdict" in _res2)
+import io as _io, contextlib as _cl
+_b2 = _io.StringIO()
+with _cl.redirect_stdout(_b2):
+    C.render(_res2)
+check("combine render survives the early-unavailable verdict (no KeyError)",
+      "UNAVAILABLE" in _b2.getvalue())
 
 # positions: counts and no long/short overlap
 _comp = {"a": {"d": 1.0}, "b": {"d": 0.5}, "c": {"d": 0.0}, "d": {"d": -0.5}, "e": {"d": -1.0}}
