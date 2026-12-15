@@ -390,7 +390,7 @@ def run_chat(symbols_csv, name):
 def main():
     global LANG
     argv = sys.argv[1:]
-    if argv[:1] not in (["run"], ["artifacts"], ["scan"], ["chat"], ["committee"], ["factor"]) and argv:
+    if argv[:1] not in (["run"], ["artifacts"], ["scan"], ["chat"], ["committee"], ["factor"], ["combine"]) and argv:
         argv = ["run"] + argv
     ap = argparse.ArgumentParser(prog="dsh-vibe-trading")
     sub = ap.add_subparsers(dest="cmd")
@@ -416,12 +416,33 @@ def main():
     scan.add_argument("--lang", choices=("en", "zh"), default="en")
     fac = sub.add_parser("factor",
                           help="factor workshop: expression → deterministic factor + IC walk-forward (zero LLM calls)")
-    fac.add_argument("--expr", required=True, help="e.g. ts_delta(close,5)/ts_mean(volume,20)")
+    fac.add_argument("--expr", required=True, action="append",
+                     help="e.g. ts_delta(close,5)/ts_mean(volume,20); repeat for a batch scan with multiple-testing deflation")
     fac.add_argument("--symbols", required=True, help="≥5 symbols for a real cross-section (or --watchlist + a placeholder)")
+    fac.add_argument("--groups", metavar="JSON",
+                     help="symbol→label map for within-group z (unlabeled stays NaN; no global fallback)")
     fac.add_argument("--horizon", type=int, default=5, help="forward-return horizon in sessions (default 5)")
     fac.add_argument("--watchlist", metavar="JSON", help="pool file {\"us\":[],\"cn\":[]} — unions with --symbols")
     fac.add_argument("--name", help="save as a named versioned artifact")
     fac.add_argument("--json", action="store_true", help="full result as JSON")
+    cmb = sub.add_parser("combine",
+                         help="multi-factor combination: ≥2 expressions → weight-table contract → composite + layered backtest + picks (zero LLM)")
+    cmb.add_argument("--expr", required=True, action="append", help="factor expression (≥2)")
+    cmb.add_argument("--symbols", required=True, help="≥5 symbols for a real cross-section (or --watchlist + a placeholder)")
+    cmb.add_argument("--method", choices=("equal", "ic", "icir", "explicit"), default="equal",
+                     help="weight source (default equal; ic/icir are walk-forward with an h-session embargo)")
+    cmb.add_argument("--weights", metavar="JSON", help="static {expr: w} table (method=explicit)")
+    cmb.add_argument("--horizon", type=int, default=5)
+    cmb.add_argument("--window", type=int, default=None, help="trailing ICs per weight estimate")
+    cmb.add_argument("--rebalance", type=int, default=20, help="re-estimate weights every N rows")
+    cmb.add_argument("--min-periods", type=int, default=20)
+    cmb.add_argument("--groups", metavar="JSON", help="symbol→label map for within-group z")
+    cmb.add_argument("--n-groups", type=int, default=5, help="quantile layered backtest groups")
+    cmb.add_argument("--top-n", type=int, default=None, help="record TopN long picks at rebalance dates")
+    cmb.add_argument("--bottom-n", type=int, default=None, help="record BottomN short picks")
+    cmb.add_argument("--watchlist", metavar="JSON", help="pool file — unions with --symbols")
+    cmb.add_argument("--name", help="save as a named versioned artifact")
+    cmb.add_argument("--json", action="store_true", help="full result as JSON")
     com = sub.add_parser("committee",
                           help="one-key family bridge: send a trail to the dsh-TradingAgents committee as its evidence card")
     com.add_argument("trail", help="trail JSON path, or an artifact name (latest revision)")
@@ -473,15 +494,53 @@ def main():
             args.symbols = ",".join([s2 for s2 in args.symbols.split(",") if s2 and s2 != "x"] + extra)
         import factor as F
         symbols = [s2.strip() for s2 in args.symbols.split(",") if s2.strip()]
-        result = F.run_factor(args.expr, symbols, args.horizon)
+        groups = None
+        if args.groups:
+            groups = json.loads(args.groups if args.groups.strip().startswith("{")
+                                else open(args.groups).read())
+        if len(args.expr) == 1:
+            result = F.run_factor(args.expr[0], symbols, args.horizon, groups)
+        else:
+            result = F.run_scan(args.expr, symbols, args.horizon, groups)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
         else:
-            F.render(result)
+            (F.render if len(args.expr) == 1 else F.render_scan)(result)
         if args.name:
             import artifacts
             rev, base = artifacts.save(args.name, result)
             print(f"saved factor run (artifact {artifacts.slugify(args.name)} r{rev})", file=sys.stderr)
+        return
+
+    if args.cmd == "combine":
+        if args.watchlist:
+            wl_syms, skipped = watchlist_symbols(args.watchlist)
+            if skipped:
+                print("# watchlist skipped: " + ", ".join(skipped), file=sys.stderr)
+            extra = [s2 for s2 in wl_syms if s2 not in args.symbols.split(",")]
+            args.symbols = ",".join([s2 for s2 in args.symbols.split(",") if s2 and s2 != "x"] + extra)
+        import combine as C
+        symbols = [s2.strip() for s2 in args.symbols.split(",") if s2.strip()]
+        groups = None
+        if args.groups:
+            groups = json.loads(args.groups if args.groups.strip().startswith("{")
+                                else open(args.groups).read())
+        weights_table = None
+        if args.method == "explicit":
+            weights_table = C.load_weights(args.weights, args.expr)
+        result = C.run_combine(args.expr, symbols, args.horizon, method=args.method,
+                               weights_table=weights_table, window=args.window,
+                               rebalance=args.rebalance, min_periods=args.min_periods,
+                               groups=groups, n_groups=args.n_groups,
+                               top_n=args.top_n, bottom_n=args.bottom_n)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
+        else:
+            C.render(result)
+        if args.name:
+            import artifacts
+            rev, base = artifacts.save(args.name, result)
+            print(f"saved combine run (artifact {artifacts.slugify(args.name)} r{rev})", file=sys.stderr)
         return
 
     if args.cmd == "committee":

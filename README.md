@@ -77,21 +77,33 @@ user-facing labels (and the interpreter's language) to Chinese.
   (dsh-TradingAgents' `data/watchlist.json` shape) deterministically
 - **Factor workshop**: `vibe factor --expr "ts_delta(close,5)/ts_mean(volume,20)"
   --symbols …` — a safe expression DSL (ast whitelist, no eval) over OHLCV →
-  per-date cross-sectional z-scores → Spearman rank IC vs forward returns,
-  walk-forward **train/test reported side by side**. First live run was a
-  textbook: in-sample IC +0.085 (t 2.42), out-of-sample −0.007 — the OOS line
-  catching exactly what it exists to catch. `--watchlist` screens the family
-  pool file; cross-market pools mix calendars (noted on output)
+  per-date cross-sectional z-scores (`--groups` for within-industry) → Spearman
+  rank IC vs forward returns with **non-overlapping h-day sampling**,
+  walk-forward **train/test reported side by side**, quantile layered NAV.
+  The 0.4.0 first run (overlapping sampling) showed train t 2.33; re-run under
+  the fixed sampling it is t 0.70 — the overlap was inflating t by ~√h, and the
+  fix said so out loud. Repeated `--expr` batch-scans candidates and deflates
+  the best ICIR against the expected max under a null (live N=4: best +0.14 vs
+  E[max] +0.25 → does not survive — the honesty working). `--watchlist`
+  screens the family pool file
+- **Multi-factor combine**: `vibe combine --expr A --expr B --method ic|icir|
+  equal|explicit --top-n 2` — a weight-table contract: walk-forward IC/ICIR
+  weights estimated only from strictly earlier, **horizon-embargoed** ICs (an
+  improvement over the upstream reference), per-cell renormalisation over the
+  factors available at each cell, sign preserved for reversed factors; the
+  composite gets its own 70/30 IC split, quantile layered backtest and
+  TopN/BottomN picks at rebalance dates
 - Typed DSH host tools (`vibe_research`, `vibe_scan`) + skill
 - Zero-dependency inline SVG chart cards (offline-safe, no CDN) with the
   data-source metadata line riding on every card
 
 ## Status & roadmap
 
-v0.3.0 — V1 hardening, V2 artifacts, V3 workbench all shipped; 35 hermetic
-checks + CI green; typed tools verified on the real host shape. See
-[ROADMAP](ROADMAP.md) — V4 factor workshop + family interop, V5
-RESEARCH-TRAIL spec + WeKnora-backed question history.
+v0.4.0 — V4 factor workshop + family interop shipped; v0.5.0 adds the
+multi-factor proper (combination weight contract, layered backtest, batch-scan
+deflation) and the non-overlapping sampling fix; 85 hermetic checks + CI green.
+See [ROADMAP](ROADMAP.md) — V5 RESEARCH-TRAIL spec + WeKnora-backed question
+history.
 
 ## Credits & disclaimer
 

@@ -22,7 +22,8 @@ dsh-vibe-trading artifacts list / show <name> / diff <name> 1 2 / export <name> 
 
 Symbols: A-share `sh`/`sz`+code, index `sh000001`; US `usNVDA` (tencent → sina → eastmoney ladder)
 Family bridge: `committee <trail|name> --ticker X` hands a trail to dsh-TradingAgents as its evidence card; `scan/factor --watchlist <json>` screens a pool file
-Factor workshop: `factor --expr "ts_delta(close,5)/ts_mean(volume,20)" --symbols <≥5>` — safe DSL, IC walk-forward, train/test reported separately (zero LLM)
+Factor workshop: `factor --expr "ts_delta(close,5)/ts_mean(volume,20)" --symbols <≥5>` — safe DSL, IC walk-forward (non-overlapping h-day sampling), train/test reported separately, quantile layered NAV, `--groups` within-industry z (zero LLM). Repeat `--expr` for a batch scan: the best ICIR is deflated against E[max] under a null (multiple-testing haircut). Leading-minus expressions need `--expr=-…` form
+Multi-factor combine: `combine --expr A --expr B --method ic|icir|equal|explicit --top-n 2` — weight-table contract (walk-forward IC weights embargoed by the horizon), per-cell renormalisation over available factors, composite 70/30 IC + quantile NAV + TopN/BottomN picks at rebalance dates (zero LLM)
 upstream and refused honestly. Data rides with source metadata (tencent-ifzq,
 qfq, date range, coverage gaps). Host tools `vibe_research` / `vibe_scan` are
 registered for agent presets.

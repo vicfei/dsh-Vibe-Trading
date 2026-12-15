@@ -53,9 +53,11 @@ python3 scripts/vibe_research.py --question "茅台 vs 上证：量价结构谁�
 
 ## 状态与路线图
 
-v0.3.0——V1 硬化、V2 版本化工件、V3 工作台全部交付；35 项 hermetic 测试 +
-CI 绿；typed tools 已在真实宿主形状验证。见 [ROADMAP](ROADMAP.md)——V4 因子
-工坊+家族互通，V5 RESEARCH-TRAIL spec + WeKnora 问史库。盒内新增：MACD/RSI/
+v0.4.0——V4 因子工坊+家族互通已交付；v0.5.0 补齐多因子本体（合成权重
+契约、分层回测、批量扫描多重检验缩减）与非重叠采样修正（0.4.0 首跑
+train t 2.33 在修正后为 0.70——重叠采样虚高 √h 当场现形）；85 项 hermetic
+测试 + CI 绿。见 [ROADMAP](ROADMAP.md)——V5 RESEARCH-TRAIL spec + WeKnora
+问史库。盒内新增：MACD/RSI/
 相关性指标、确定性榜单（动量/波动/量能/相关性）、多问题会话、版本化 append-only
 研究工件与修订 diff。
 

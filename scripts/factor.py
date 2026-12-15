@@ -11,10 +11,22 @@ Design contract:
 - Series are lists aligned to the symbol's trading dates; warmup windows are
   None and propagate through arithmetic (honest undefined, never 0).
 - The final factor is cross-sectionally z-scored per date across symbols
-  (reported as factor value); IC = Spearman rank correlation vs forward
-  `--horizon`-session returns, computed per date on the shared calendar.
+  (reported as factor value) — within-group when --groups maps symbols to
+  labels (unlabeled and degenerate groups stay NaN, no global fallback);
+  IC = Spearman rank correlation vs forward `--horizon`-session returns,
+  computed per date on the shared calendar. horizon > 1 samples forward
+  returns NON-OVERLAPPING, end-anchored: overlapping h-day windows share
+  h-1 sessions, autocorrelate adjacent ICs and inflate the naive t by
+  ~sqrt(h) — every h-th eligible date keeps the t-stat honest.
 - Walk-forward: the shared timeline splits 70/30 by date; train (in-sample)
   and test (out-of-sample) stats are reported side by side, never blended.
+- Quantile layered backtest (Group_1..N equal-weight NAV on next-day
+  returns) is attached as an in-sample descriptive.
+- Repeated --expr switches to batch scan: each expression is screened on
+  the same panel and the report adds a multiple-testing block — the best
+  ICIR out of N is the max of N draws, so it is deflated against the
+  expected max under a null (Bailey–López de Prado PSR convention:
+  per-observation statistic, non-excess kurtosis).
 - Cross-sections with fewer than MIN_SYMBOLS valid symbols are skipped and
   counted; below MIN_DATES valid cross-sections the whole verdict becomes
   {"unavailable": reason} — same honesty contract as every other field.
@@ -23,6 +35,7 @@ Design contract:
 Usage:
   python3 scripts/factor.py --expr "ts_delta(close,5)/ts_mean(volume,20)" \
       --symbols sh600519,sz000001,sh601318,sh600036,sh000300 --horizon 5
+  python3 scripts/factor.py --expr A --expr B --expr C --symbols ...      # batch scan
 """
 import argparse, datetime as dt, json, math, sys, os
 
@@ -208,8 +221,13 @@ def build_frame(symbols):
     return frames, metas
 
 
-def factor_series(frames, eval_fn):
-    """Evaluate the expression per symbol; z-score cross-sectionally per date."""
+def factor_series(frames, eval_fn, groups=None):
+    """Evaluate the expression per symbol; z-score cross-sectionally per date.
+
+    With `groups` (symbol → label) the z is computed within each label group:
+    unlabeled symbols and groups holding fewer than two valid values (or zero
+    spread) stay NaN for that date — no fallback to the whole-cross-section
+    statistic wearing a group-neutral label."""
     raw, dates = {}, {}
     for sym, env in frames.items():
         raw[sym] = eval_fn(env)
@@ -221,14 +239,33 @@ def factor_series(frames, eval_fn):
     for date in shared:
         idx = {s: dates[s].index(date) for s in raw}
         vals = [(s, raw[s][idx[s]]) for s in raw if idx.get(s) is not None and raw[s][idx[s]] is not None]
-        if len(vals) < MIN_SYMBOLS:
-            skipped_small += 1
-            continue
-        xs = [v for _, v in vals]
-        mu = sum(xs) / len(xs)
-        sd = math.sqrt(sum((x - mu) ** 2 for x in xs) / len(xs))
-        for s, v in vals:
-            zs[s][date] = (v - mu) / sd if sd > 0 else 0.0
+        if groups is not None:
+            labeled = [(s, v) for s, v in vals if groups.get(s) is not None]
+            if len(labeled) < MIN_SYMBOLS:
+                skipped_small += 1
+                continue
+            buckets = {}
+            for s, v in labeled:
+                buckets.setdefault(groups[s], []).append((s, v))
+            for members in buckets.values():
+                if len(members) < 2:
+                    continue  # a lone member has no within-group statistic — stays NaN
+                xs = [v for _, v in members]
+                mu = sum(xs) / len(xs)
+                sd = math.sqrt(sum((x - mu) ** 2 for x in xs) / len(xs))
+                if sd <= 0:
+                    continue
+                for s, v in members:
+                    zs[s][date] = (v - mu) / sd
+        else:
+            if len(vals) < MIN_SYMBOLS:
+                skipped_small += 1
+                continue
+            xs = [v for _, v in vals]
+            mu = sum(xs) / len(xs)
+            sd = math.sqrt(sum((x - mu) ** 2 for x in xs) / len(xs))
+            for s, v in vals:
+                zs[s][date] = (v - mu) / sd if sd > 0 else 0.0
     return zs, shared, skipped_small
 
 
@@ -256,7 +293,12 @@ def pearson(a, b):
 
 
 def ic_series(frames, zs, horizon):
-    """Spearman rank IC per date: factor z vs forward `horizon`-session return."""
+    """Spearman rank IC per date: factor z vs forward `horizon`-session return.
+
+    horizon > 1 keeps every h-th eligible date counting back from the most
+    recent one (end-anchored, non-overlapping): adjacent overlapping h-day
+    returns share h-1 sessions and mechanically inflate the naive-iid t-stat
+    by ~sqrt(h)."""
     out = []
     dates_all = sorted(zs and next(iter(zs.values())).keys())
     for date in dates_all:
@@ -278,6 +320,8 @@ def ic_series(frames, zs, horizon):
         ic = pearson(_ranks(xs), _ranks(ys))
         if ic is not None:
             out.append({"date": date, "ic": ic, "n": len(pairs)})
+    if horizon > 1 and out:
+        out = [row for p, row in enumerate(out) if (len(out) - 1 - p) % horizon == 0]
     return out
 
 
@@ -295,30 +339,165 @@ def ic_stats(window):
             "window": [window[0]["date"], window[-1]["date"]]}
 
 
-def run_factor(expr, symbols, horizon):
+def quantile_nav(frames, zs, n_groups):
+    """Equal-weight quantile layered NAV over next-day close-to-close returns.
+
+    Group_1 = lowest factor values … Group_N = highest (equal-size chunks by
+    stable rank, the last chunk absorbs the remainder); a date needs
+    ≥ n_groups members with a next-session close. In-sample descriptive —
+    next-day execution, no costs, no survivorship modelling."""
+    dates_all = sorted(zs and next(iter(zs.values())).keys())
+    group_rets = {g: [] for g in range(1, n_groups + 1)}
+    used = 0
+    for date in dates_all:
+        members = []
+        for s, series in zs.items():
+            if date not in series:
+                continue
+            dl = frames[s]["_dates"]
+            i = dl.index(date)
+            if i + 1 >= len(dl):
+                continue
+            c0, c1 = frames[s]["close"][i], frames[s]["close"][i + 1]
+            if c0 and c1 is not None:
+                members.append((series[date], s, c1 / c0 - 1))
+        if len(members) < n_groups:
+            continue
+        members.sort()
+        size = len(members) // n_groups
+        for g in range(n_groups):
+            lo = g * size
+            hi = (g + 1) * size if g < n_groups - 1 else len(members)
+            rets = [m[2] for m in members[lo:hi]]
+            if rets:
+                group_rets[g + 1].append(sum(rets) / len(rets))
+        used += 1
+    navs = {}
+    for g in range(1, n_groups + 1):
+        nav = 1.0
+        for r in group_rets[g]:
+            nav *= 1 + r
+        navs[f"Group_{g}"] = round(nav, 4)
+    return {"n_groups": n_groups, "dates_used": used, "final_nav": navs,
+            "long_short_spread": round(navs[f"Group_{n_groups}"] - navs["Group_1"], 4),
+            "note": "in-sample descriptive; next-day close, equal-weight in group, no costs"}
+
+
+# ── multiple-testing helpers (batch scan) ────────────────────────────────────
+
+def _skew_kurt(xs):
+    """Sample skewness and NON-excess kurtosis (population moments); the
+    Bailey–López de Prado PSR denominator needs γ4 with Gaussian = 3."""
+    n = len(xs)
+    mu = sum(xs) / n
+    m2 = sum((x - mu) ** 2 for x in xs) / n
+    if m2 <= 0:
+        return None, None
+    m3 = sum((x - mu) ** 3 for x in xs) / n
+    m4 = sum((x - mu) ** 4 for x in xs) / n
+    return m3 / m2 ** 1.5, m4 / m2 ** 2
+
+
+def _norm_cdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def expected_max_ir(n_trials, dispersion):
+    """E[max of n iid ~N(0, σ²)] ≈ σ·sqrt(2·ln n) — first-order extreme-value
+    approximation (the −lnln correction is <5% for n ≤ 10⁴; disclosed)."""
+    if n_trials < 2 or dispersion is None or dispersion <= 0:
+        return None
+    return dispersion * math.sqrt(2 * math.log(n_trials))
+
+
+def deflated_psr(sr, sr_bench, n_obs, skew, kurt):
+    """Probabilistic Sharpe ratio with the benchmark raised to the expected
+    max of n trials — 'this per-observation SR survives the search'. A
+    non-positive PSR denominator means the sample's skew/kurtosis make the
+    formula meaningless: reported as None, never guessed."""
+    if n_obs < 3 or sr is None or sr_bench is None or skew is None or kurt is None:
+        return None
+    den = 1 - skew * sr + (kurt - 1) / 4 * sr * sr
+    if den <= 0:
+        return None
+    return _norm_cdf((sr - sr_bench) * math.sqrt(n_obs - 1) / math.sqrt(den))
+
+
+def run_factor(expr, symbols, horizon, groups=None, n_groups=5):
     eval_fn = parse(expr)
     frames, metas = build_frame(symbols)
-    zs, shared, skipped_small = factor_series(frames, eval_fn)
+    zs, shared, skipped_small = factor_series(frames, eval_fn, groups)
     ics = ic_series(frames, zs, horizon)
+    result = {"schema": "factor-run/1", "expr": expr, "symbols": symbols, "horizon": horizon,
+              "forward_return_sampling": "daily" if horizon == 1 else "non_overlapping",
+              "group_z": bool(groups), "cross_sections": len(ics),
+              "skipped_small_cross_sections": skipped_small,
+              "sources": {s: {"source": m["source"], "bars": m["bars"], "date_range": m["date_range"]}
+                          for s, m in metas.items()}}
     if len(ics) < MIN_DATES:
-        return {"schema": "factor-run/1", "expr": expr, "symbols": symbols, "horizon": horizon,
-                "verdict": {"unavailable": f"only {len(ics)} valid cross-sections (need ≥{MIN_DATES}) — "
-                                           "more symbols or a longer history required"},
-                "cross_sections": len(ics), "skipped_small": skipped_small, "ics": ics}
+        result["verdict"] = {"unavailable": f"only {len(ics)} valid cross-sections (need ≥{MIN_DATES}) — "
+                                            "more symbols or a longer history required"}
+        result["ics"] = ics
+        return result
     split = int(len(ics) * 0.7)
     train, test = ics[:split], ics[split:]
-    return {"schema": "factor-run/1", "expr": expr, "symbols": symbols, "horizon": horizon,
-            "cross_sections": len(ics), "skipped_small_cross_sections": skipped_small,
-            "sources": {s: {"source": m["source"], "bars": m["bars"], "date_range": m["date_range"]}
-                        for s, m in metas.items()},
-            "in_sample": ic_stats(train), "out_of_sample": ic_stats(test),
-            "latest_values": {s: (zs[s].get(ics[-1]["date"]) if ics else None) for s in symbols},
-            "ics": ics}
+    result.update({
+        "in_sample": ic_stats(train), "out_of_sample": ic_stats(test),
+        "latest_values": {s: (zs[s].get(ics[-1]["date"]) if ics else None) for s in symbols},
+        "quantile_backtest": quantile_nav(frames, zs, n_groups),
+        "ics": ics})
+    return result
+
+
+def run_scan(exprs, symbols, horizon, groups=None):
+    """Screen N candidate expressions on one shared panel; the best ICIR is
+    the max of N draws, so the report deflates it against the expected max
+    under a null (multiple-testing block, applicable from N ≥ 2)."""
+    frames, metas = build_frame(symbols)
+    rows, ic_lists = [], {}
+    for expr in exprs:
+        zs, _, skipped_small = factor_series(frames, parse(expr), groups)
+        ics = ic_series(frames, zs, horizon)
+        ic_lists[expr] = ics
+        st = ic_stats(ics)
+        rows.append({"expr": expr, "n_dates": st.get("n_dates", 0),
+                     "mean_ic": st.get("mean_ic"),
+                     "icir": st.get("icir") if isinstance(st.get("icir"), (int, float)) else None,
+                     "t_stat": st.get("t_stat") if isinstance(st.get("t_stat"), (int, float)) else None,
+                     "pos_rate": st.get("pos_rate"), "skipped_small": skipped_small})
+    result = {"schema": "factor-scan/1", "exprs": list(exprs), "symbols": symbols, "horizon": horizon,
+              "forward_return_sampling": "daily" if horizon == 1 else "non_overlapping",
+              "group_z": bool(groups), "n_trials": len(rows), "rows": rows,
+              "sources": {s: {"source": m["source"], "bars": m["bars"], "date_range": m["date_range"]}
+                          for s, m in metas.items()}}
+    scored = [r for r in rows if isinstance(r["icir"], (int, float))]
+    mt = {"applicable": False}
+    if len(scored) >= 2:
+        irs = [r["icir"] for r in scored]
+        mu = sum(irs) / len(irs)
+        disp = math.sqrt(sum((x - mu) ** 2 for x in irs) / (len(irs) - 1))
+        best = max(scored, key=lambda r: r["icir"])
+        emax = expected_max_ir(len(scored), disp)
+        mt = {"applicable": True, "n_trials": len(scored), "best_expr": best["expr"],
+              "best_icir": best["icir"], "ir_dispersion": disp,
+              "expected_max_icir_under_null": emax,
+              "icir_haircut": (best["icir"] - emax) if emax is not None else None,
+              "note": "first-order E[max]=σ·sqrt(2 ln N); read as 'this IC-IR survives the search', "
+                      "never as a realised-return Sharpe"}
+        if emax is not None:
+            skew, kurt = _skew_kurt([w["ic"] for w in ic_lists[best["expr"]]])
+            mt["deflated_probability"] = deflated_psr(best["icir"], emax, best["n_dates"], skew, kurt)
+            mt["survives_deflation"] = (mt["deflated_probability"] is not None
+                                        and mt["deflated_probability"] > 0.95)
+    result["multiple_testing"] = mt
+    return result
 
 
 def render(result):
     print(f"# factor: {result['expr']}")
-    print(f"horizon {result['horizon']}d · {result['cross_sections']} cross-sections"
+    print(f"horizon {result['horizon']}d · {result['forward_return_sampling']} sampling · "
+          f"{result['cross_sections']} cross-sections"
+          + (" · within-group z" if result.get("group_z") else "")
           + (f" · {result['skipped_small_cross_sections']} skipped (<{MIN_SYMBOLS} symbols)" if result.get("skipped_small_cross_sections") else ""))
     if "verdict" in result:
         print(f"verdict: UNAVAILABLE — {result['verdict']['unavailable']}")
@@ -332,24 +511,59 @@ def render(result):
         tstat = f"{st['t_stat']:+.2f}" if isinstance(st.get('t_stat'), float) else "n/a"
         print(f"{label}: {st['window'][0]} → {st['window'][1]} · n={st['n_dates']} · "
               f"mean IC {st['mean_ic']:+.4f} · ICIR {icir} · t {tstat} · pos {st['pos_rate']:.0%}")
+    qb = result.get("quantile_backtest", {})
+    if qb:
+        navs = " · ".join(f"{k} {v:.3f}" for k, v in qb["final_nav"].items())
+        print(f"quantile NAV ({qb['dates_used']} dates, in-sample): {navs} · L/S spread {qb['long_short_spread']:+.3f}")
     print("latest factor values: " + ", ".join(f"{s}={v:+.2f}" if isinstance(v, float) else f"{s}=n/a"
                                                for s, v in result["latest_values"].items()))
     print("· deterministic, zero LLM calls · numbers from code only · not investment advice")
 
 
+def render_scan(result):
+    print(f"# factor scan: {result['n_trials']} expressions · horizon {result['horizon']}d · "
+          f"{result['forward_return_sampling']} sampling")
+    for r in result["rows"]:
+        if isinstance(r.get("mean_ic"), float):
+            icir = f"{r['icir']:+.2f}" if isinstance(r.get("icir"), float) else "n/a"
+            t = f"{r['t_stat']:+.2f}" if isinstance(r.get("t_stat"), float) else "n/a"
+            print(f"  {r['expr'][:52]:<52} n={r['n_dates']:<4} mean IC {r['mean_ic']:+.4f} · ICIR {icir} · t {t}")
+        else:
+            print(f"  {r['expr'][:52]:<52} unavailable")
+    mt = result["multiple_testing"]
+    if not mt.get("applicable"):
+        print("multiple-testing: n/a (fewer than 2 scored expressions)")
+    else:
+        dp = mt.get("deflated_probability")
+        line = (f"multiple-testing: best {mt['best_icir']:+.2f} ({mt['best_expr'][:40]}) of N={mt['n_trials']} · "
+                f"E[max] under null {mt['expected_max_icir_under_null']:+.2f} · haircut {mt['icir_haircut']:+.2f}")
+        if isinstance(dp, float):
+            line += f" · deflated P={dp:.3f} · survives: {'YES' if mt.get('survives_deflation') else 'no'}"
+        print(line)
+    print("· the best of N is the max of N draws — read it deflated · zero LLM calls · not investment advice")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="dsh-vibe-trading factor")
-    ap.add_argument("--expr", required=True, help="factor expression, e.g. ts_delta(close,5)/ts_mean(volume,20)")
+    ap.add_argument("--expr", required=True, action="append",
+                    help="factor expression (repeat for a batch scan with multiple-testing deflation)")
     ap.add_argument("--symbols", required=True, help="comma-separated, ≥5 for a real cross-section")
     ap.add_argument("--horizon", type=int, default=5, help="forward-return horizon in sessions (default 5)")
+    ap.add_argument("--groups", metavar="JSON",
+                    help="symbol→label map for within-group z-scoring (unlabeled stays NaN; no global fallback)")
     ap.add_argument("--json", action="store_true", help="dump the full result as JSON")
     args = ap.parse_args(argv)
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
-    result = run_factor(args.expr, symbols, args.horizon)
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
+    groups = None
+    if args.groups:
+        groups = json.loads(args.groups if args.groups.strip().startswith("{")
+                            else open(args.groups).read())
+    if len(args.expr) == 1:
+        result = run_factor(args.expr[0], symbols, args.horizon, groups)
+        render(result) if not args.json else print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
     else:
-        render(result)
+        result = run_scan(args.expr, symbols, args.horizon, groups)
+        render_scan(result) if not args.json else print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
 
 
 if __name__ == "__main__":
