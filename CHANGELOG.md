@@ -1,3 +1,41 @@
+## 0.5.0 (2026-12-16) — multi-factor proper + caliber fixes (route A stages 0+1)
+
+Distilled from the HKUDS/Vibe-Trading upstream deep-dive (pinned 4104d5a9);
+the zoo vendoring (route A stage 2) is deliberately deferred.
+
+- **Stage 0 — the workshop stops flattering itself (#29/#30)**: forward-return
+  IC at horizon h>1 now samples **non-overlapping, end-anchored** — overlapping
+  h-day windows share h-1 sessions and inflate the naive t by ~√h. The 0.4.0
+  first run's train t 2.33 becomes **0.70** under the fix (296 → 60
+  cross-sections), disclosed in README. `--groups <json>` z-scores
+  within label groups (unlabeled / lone / zero-spread groups stay NaN — no
+  global fallback). Single-factor runs attach an in-sample quantile layered
+  NAV (Group_1..N equal-weight, next-day close, L/S spread).
+- **Stage 1 — the multi-factor proper**: new `combine` subcommand under a
+  **weight-table contract** (equal / walk-forward ic·icir / explicit static
+  table covering every expr exactly). Weights at row p are estimated only
+  from strictly earlier ICs **with a one-sample (≈h-session) embargo** the
+  upstream reference lacks — an IC dated d consumes forward returns through
+  ~d+h and must not price a weight dated before that. Per-cell
+  renormalisation over the factors available at each cell (a missing factor
+  neither drags the composite to zero nor borrows another's weight); sign
+  preserved (a reversed factor earns a negative weight); rows before the
+  first estimable weight stay honestly empty. The composite gets its own
+  70/30 IC split, factor_ic/correlation/turnover diagnostics, quantile
+  layered backtest and TopN/BottomN picks at rebalance dates
+  (artifact-saveable). Note: leading-minus expressions need the
+  `--expr=-…` form.
+- **Batch scan with multiple-testing deflation**: repeated `--expr` on
+  `factor` screens N candidates on one shared panel and deflates the best
+  ICIR against the expected max under a null (σ·√(2 ln N), first-order) with
+  a deflated PSR (Bailey–López de Prado conventions: per-observation
+  statistic, non-excess kurtosis). Live N=4: best +0.14 vs E[max] +0.25 →
+  survives: no — the honesty working.
+- Tests 60 → **85** hermetic checks (non-overlap counts, group-z NaN policy,
+  embargo boundary, sign preservation, per-cell renorm, quantile
+  monotonicity, pick disjointness, E[max]/PSR units, engine dispatch); live
+  E2E green on the CN pool (single / scan / combine).
+
 ## 0.4.0 (2026-12-14) — US channel ladder + one-key family bridge + factor workshop
 
 V4 lands, plus the two P0/P1 items from the 2026-12-14 plan.
