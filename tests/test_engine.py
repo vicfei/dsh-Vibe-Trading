@@ -249,7 +249,7 @@ def _mk_kline(seed):
         s0 = seed + sum(ord(c) for c in sym)  # vary per symbol — a cross-section of identical paths is degenerate
         rows, d = [], dt.date(2026, 1, 1)
         p = 100.0 + s0
-        for i in range(80):
+        for i in range(180):
             p *= 1 + 0.01 * math.sin((i + s0 * 7) / 5.0)
             rows.append((d.isoformat(), p, p, p * 1.01, p * 0.99, 1000 + (i % 5) * 10))
             d += dt.timedelta(days=1)
@@ -271,6 +271,138 @@ check("factor run splits train<test by date",
       and _r["in_sample"]["n_dates"] + _r["out_of_sample"]["n_dates"] == _r["cross_sections"])
 check("factor run carries per-symbol source metadata",
       all("source" in v for v in _r["sources"].values()))
+md.kline = _orig_kline
+
+# ── stage 0: non-overlap sampling, within-group z, quantile NAV ─────────────
+import datetime as _dt
+import combine as C
+
+
+def _mk_frames(n_syms=6, n_days=30, seed=0):
+    """frames straight from lists — same shape build_frame produces."""
+    dates = [(_dt.date(2026, 1, 1) + _dt.timedelta(days=i)).isoformat() for i in range(n_days)]
+    frames = {}
+    for k in range(n_syms):
+        p = 100.0 + k * 10 + seed
+        closes = [p * (1 + 0.001 * ((i * 7 + k * 3) % 11 - 5)) for i in range(n_days)]
+        frames[f"s{k}"] = {"close": closes, "open": closes, "high": closes, "low": closes,
+                           "volume": [1000.0 + i for i in range(n_days)],
+                           "vwap": closes, "ret": [None] + [0.001] * (n_days - 1),
+                           "_dates": dates}
+    return frames, dates
+
+
+_fr, _dates = _mk_frames()
+_zs = {s: {d: 0.01 * j + 0.003 * k for j, d in enumerate(_dates)} for k, s in enumerate(_fr)}
+_ic5 = F.ic_series(_fr, _zs, 5)
+_elig = len(_dates) - 5                      # last 5 dates lack a full forward window
+check("h=5 non-overlap keeps every 5th eligible date (end-anchored)",
+      len(_ic5) == len([p for p in range(_elig) if (_elig - 1 - p) % 5 == 0]))
+check("h=1 keeps every eligible date", len(F.ic_series(_fr, _zs, 1)) == len(_dates) - 1)
+
+_fr6, _d6 = _mk_frames(n_syms=6)
+_zg, _, _ = F.factor_series(_fr6, lambda env: env["close"],
+                            groups={"s0": "g1", "s1": "g1", "s2": "g2", "s3": "g2", "s4": "g3"})
+_mid = _d6[5]
+check("group z pair is ±1 within group",
+      abs(abs(_zg["s0"][_mid]) - 1.0) < 1e-9 and abs(_zg["s1"][_mid] + _zg["s0"][_mid]) < 1e-9)
+check("group z: lone-member group stays NaN", _mid not in _zg["s4"])
+check("group z: unlabeled symbol stays NaN", _mid not in _zg["s5"])
+
+_frq, _dq = _mk_frames(n_syms=6)
+for k, s in enumerate(_frq):   # next-day return = +0.5% per rank step
+    _frq[s]["close"] = [100.0 * (1 + 0.005 * k) ** i for i in range(len(_dq))]
+_zsq = {s: {_d: float(k) for _d in _dq} for k, s in enumerate(_frq)}
+_qb = F.quantile_nav(_frq, _zsq, 2)
+check("quantile NAV monotone on perfect ranking",
+      _qb["final_nav"]["Group_2"] > _qb["final_nav"]["Group_1"] and _qb["long_short_spread"] > 0)
+
+# ── stage 1: combine weight-table contract ───────────────────────────────────
+_tl = [(_dt.date(2026, 1, 1) + _dt.timedelta(days=i)).isoformat() for i in range(40)]
+_icmap = {"good": [{"date": _tl[p], "ic": 0.6} for p in range(0, 40, 2)],
+          "bad":  [{"date": _tl[p], "ic": -0.4} for p in range(0, 40, 2)]}
+_w = C._walk_forward_weights(_icmap, _tl, method="ic", horizon=5, window=None,
+                             min_periods=2, rebalance=10)
+_a30 = _w.get(30)
+check("ic weights: sign preserved (negative-IC factor earns a negative weight)",
+      _a30 is not None and _a30["good"] > 0 and _a30["bad"] < 0
+      and abs(_a30["good"]) + abs(_a30["bad"]) - 1.0 < 1e-9)
+# IC at timeline position 28 = one sample BEFORE anchor 30: with h=5 embargo (p-1-1)
+# the cutoff is position ≤ 28, so 28 is inside the window and DOES move the weight;
+# the embargo check is that position 29 (≤ p-1 but > p-2) never enters.  Odd positions
+# carry no IC here, so prove the boundary with the anchor at 31 (odd? no) — instead
+# verify structurally: rebuild with the last pre-anchor IC changed at 28 vs unchanged.
+_ic3 = {"good": _icmap["good"],
+        "bad":  [{"date": _tl[p], "ic": -0.4 if p < 28 else -0.95} for p in range(0, 40, 2)]}
+_w3 = C._walk_forward_weights(_ic3, _tl, method="ic", horizon=5, window=None,
+                              min_periods=2, rebalance=10)
+check("walk-forward weights react to ICs inside the embargoed window (sanity)",
+      _w3.get(30) is not None and abs(_w3[30]["bad"] - _w[30]["bad"]) > 1e-6)
+_ic4 = {"good": _icmap["good"],
+        "bad":  [{"date": _tl[p], "ic": -0.4 if p < 30 else -0.95} for p in range(0, 40, 2)]}
+_w4 = C._walk_forward_weights(_ic4, _tl, method="ic", horizon=5, window=None,
+                              min_periods=2, rebalance=10)
+check("embargo: the IC AT the anchor position (p, not ≤ p-2) never enters the estimate",
+      _w4.get(30) is not None and abs(_w4[30]["bad"] - _w[30]["bad"]) < 1e-12)
+
+try:
+    C.load_weights('{"a": 1}', ["a", "b"])
+    _werr = False
+except ValueError:
+    _werr = True
+check("explicit weights must cover every expr exactly", _werr)
+
+_zbl = {"A": {"s": {"d": 0.8}}, "B": {"s": {"d": None}}}
+check("per-cell renormalisation: single available factor owns the cell",
+      abs(C._blend_cell(_zbl, {"A": 0.5, "B": 0.5}, "s", "d") - 0.8) < 1e-12)
+check("per-cell renormalisation: equal weights average when both present",
+      abs(C._blend_cell({"A": {"s": {"d": 0.8}}, "B": {"s": {"d": 0.2}}},
+                        {"A": 0.5, "B": 0.5}, "s", "d") - 0.5) < 1e-12)
+check("per-cell renormalisation: nothing available → None",
+      C._blend_cell({"A": {"s": {}}}, {"A": 1.0}, "s", "d") is None)
+
+md.kline = _mk_kline(3)
+_res = C.run_combine(["close/ts_mean(close,3)", "close/ts_delta(close,10)"],
+                     ["a", "b", "c", "d", "e", "f", "g"], 5, method="equal", rebalance=10)
+check("combine renders a composite with 70/30 split + quantile block",
+      "in_sample" in _res and "out_of_sample" in _res and "quantile_backtest" in _res
+      and _res["cross_sections"] >= F.MIN_DATES)
+_res2 = C.run_combine(["close/ts_mean(close,3)"], ["a", "b", "c"], 5)
+check("combine refuses a single expression honestly", "verdict" in _res2)
+
+# positions: counts and no long/short overlap
+_comp = {"a": {"d": 1.0}, "b": {"d": 0.5}, "c": {"d": 0.0}, "d": {"d": -0.5}, "e": {"d": -1.0}}
+_pos = C._positions(_comp, ["d"], top_n=2, bottom_n=2, rebalance=1)
+check("positions: exact counts, disjoint sides",
+      len(_pos["latest"]["longs"]) == 2 and len(_pos["latest"]["shorts"]) == 2
+      and not set(_pos["latest"]["longs"]) & set(_pos["latest"]["shorts"]))
+
+# multiple-testing helpers
+check("expected_max_ir n=2 σ=1 ≈ sqrt(2 ln 2)",
+      abs(F.expected_max_ir(2, 1.0) - math.sqrt(2 * math.log(2))) < 1e-12)
+check("expected_max_ir refuses n<2 / σ≤0",
+      F.expected_max_ir(1, 1.0) is None and F.expected_max_ir(5, 0.0) is None)
+_dp1 = F.deflated_psr(0.3, 0.1, 100, 0.0, 3.0)
+_dp2 = F.deflated_psr(0.2, 0.1, 100, 0.0, 3.0)
+check("deflated_psr monotone in SR (Gaussian case)", isinstance(_dp1, float) and _dp1 > _dp2 > 0.5)
+check("deflated_psr honest None on degenerate skew/kurt", F.deflated_psr(1.0, 0.0, 50, 2.0, 1.0) is None)
+
+# batch scan through the engine dispatcher (argv whitelist + subparser path)
+import io, contextlib
+_scan = F.run_scan(["close/ts_mean(close,3)", "-close/ts_mean(close,3)", "close/ts_delta(close,10)"],
+                   ["a", "b", "c", "d", "e", "f", "g"], 5)
+check("scan: 3 rows + applicable multiple-testing block",
+      len(_scan["rows"]) == 3 and _scan["multiple_testing"]["applicable"]
+      and isinstance(_scan["multiple_testing"]["expected_max_icir_under_null"], float))
+_argv = sys.argv
+sys.argv = ["prog", "combine", "--expr", "close/ts_mean(close,3)", "--expr", "close/ts_delta(close,10)",
+            "--symbols", "a,b,c,d,e,f,g", "--method", "ic", "--rebalance", "10", "--min-periods", "5"]
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    vr.main()
+sys.argv = _argv
+check("dispatch: `combine` subcommand renders through the engine",
+      "# combine:" in _buf.getvalue())
 md.kline = _orig_kline
 
 print("result:", "GREEN" if not FAILS else "RED (%d)" % len(FAILS))

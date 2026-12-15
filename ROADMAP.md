@@ -89,6 +89,19 @@ self-exposure. Real data 6s per run (茅台 vs 上证), trail HTML+JSON on disk.
       auto-detection); `scan/factor --watchlist` screens the family pool file
 - [ ] family interop (ai-hedge-fund half): persona valuation consumes the
       same trail
+- [x] stage 0 caliber fixes (0.5.0): non-overlapping end-anchored h-day
+      forward-return sampling (0.4.0 first run train t 2.33 → 0.70 under the
+      fix — the √h overlap inflation said out loud); `--groups` within-group
+      z (unlabeled and degenerate groups stay NaN, no global fallback);
+      single-factor quantile layered NAV attached
+- [x] stage 1 multi-factor proper (0.5.0): `combine` under a weight-table
+      contract (equal / walk-forward ic·icir with a horizon embargo the
+      upstream reference lacks / explicit static table), per-cell
+      renormalisation over available factors, sign preserved; composite 70/30
+      IC + quantile backtest + TopN/BottomN picks; batch `--expr` scan with
+      E[max]-under-null deflation (live N=4: best +0.14 vs E[max] +0.25,
+      survives: no). Distilled from the HKUDS/Vibe-Trading deep-dive
+      (4104d5a9); zoo vendoring (route A stage 2) deliberately deferred
 
 ### V5 · Ecosystem (0.5.x)
 - [ ] RESEARCH-TRAIL spec (IC-MEMO's sister file): format versioned, stdlib
